@@ -2,11 +2,15 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
+	"syscall"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -17,6 +21,7 @@ Usage:
   katenc encrypt [-r KEY]... [-R recipients.txt]... [-o out] [-l level] [-f] <file|dir>
   katenc decrypt [-i key.txt]... [-o outdir] [-f] <file.tar.zst.age>
   katenc keygen  [-o key.txt] [-f]
+  katenc version
 
 Recipients (-r, or one per line in -R files) can be age keys (age1...) or
 SSH public keys (ssh-ed25519 / ssh-rsa), e.g. -R ~/.ssh/id_ed25519.pub.
@@ -39,6 +44,16 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
+	// On Ctrl-C/SIGTERM: drop any partial output, restore terminal echo.
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sigs
+		cleanupOnInterrupt()
+		fmt.Fprintln(os.Stderr, "\nkatenc: interrupted")
+		os.Exit(130)
+	}()
+
 	var err error
 	switch os.Args[1] {
 	case "encrypt", "enc", "e":
@@ -47,6 +62,9 @@ func main() {
 		err = cmdDecrypt(os.Args[2:])
 	case "keygen":
 		err = cmdKeygen(os.Args[2:])
+	case "version", "-version", "--version":
+		fmt.Println("katenc", version())
+		return
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return
@@ -160,23 +178,50 @@ func cmdKeygen(args []string) error {
 	if _, err := parseInterspersed(fs, args); err != nil {
 		return err
 	}
-	w := os.Stdout
-	if *out != "" {
-		flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
-		if *force {
-			flags = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
-		}
-		f, err := os.OpenFile(*out, flags, 0o600)
+	if *out == "" {
+		pub, err := keygen(os.Stdout)
 		if err != nil {
 			return err
 		}
-		defer f.Close()
-		w = f
+		fmt.Fprintf(os.Stderr, "Public key: %s\n", pub)
+		return nil
 	}
-	pub, err := keygen(w)
+	if *force {
+		// Remove rather than truncate: don't follow a symlink, and don't
+		// inherit an old file's (possibly too-open) permissions.
+		if err := os.Remove(*out); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	f, err := os.OpenFile(*out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("%s already exists (use -f to overwrite)", *out)
+		}
+		return err
+	}
+	pub, err := keygen(f)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(*out)
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Public key: %s\n", pub)
 	return nil
+}
+
+// Version is set at build time with -ldflags "-X main.Version=v1.2.3";
+// otherwise it comes from the module version (go install ...@vX.Y.Z).
+var Version = ""
+
+func version() string {
+	if Version != "" {
+		return Version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return "dev"
 }

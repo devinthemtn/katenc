@@ -13,13 +13,17 @@ file/dir → tar → zstd → age → name.tar.zst.age
 
 ## Install
 
-Requires Go 1.22+.
+**Prebuilt binaries:** download one from the [Releases](https://github.com/devinthemtn/katenc/releases) page and check it against `SHA256SUMS`.
+
+**From source** (Go 1.22+; use the latest Go release for builds you depend on, since it carries security fixes for the standard library's tar reader):
 
 ```sh
-go install .            # from this directory, installs to $(go env GOPATH)/bin
-# or
-go build -o katenc .
+go install github.com/devinthemtn/katenc@latest
+# or, from a checkout:
+go build -trimpath -o katenc .
 ```
+
+`katenc version` prints the installed version.
 
 ## Quick start
 
@@ -62,6 +66,7 @@ If the private key is passphrase-protected, katenc prompts for its passphrase, b
 katenc encrypt [-r KEY]... [-R FILE]... [-o OUT] [-l LEVEL] [-f] <file|dir>
 katenc decrypt [-i FILE]... [-o DIR] [-f] <file.tar.zst.age>
 katenc keygen  [-o FILE] [-f]
+katenc version
 ```
 
 Flags can go before or after the path. Short aliases: `enc`/`e` and `dec`/`d`.
@@ -158,17 +163,50 @@ Prefer keys over `KATENC_PASSPHRASE` where you can, since environment variables 
 age -d -i key.txt backup.tar.zst.age | zstd -d | tar -x
 ```
 
-## Safety notes
+## Security
 
-- **No partial or clobbered output.** The encrypted file is written to a temp file and only renamed into place on success. Existing files are never overwritten without `-f`.
-- **Hardened extraction.** Archive entries with absolute paths or `..` are rejected. katenc never writes through symlinks. Symlinks pointing outside the output folder are skipped. setuid/setgid bits are dropped.
-- **Integrity checked.** age authenticates every chunk, and katenc reads the stream to the end, so truncated or tampered files fail loudly.
+### What katenc protects
+
+- **Confidentiality and integrity** of the contents, file names and directory structure, via [age](https://age-encryption.org/v1) (X25519 or scrypt → ChaCha20-Poly1305, authenticated in 64 KiB chunks). Any modification or truncation is detected. Only the approximate total size is visible.
+- **No unencrypted temp files.** Data streams through memory, and only ciphertext touches the disk.
 - **Privacy.** Local user and group names and IDs aren't stored in the archive.
-- **Symlinks** inside a directory are stored as links, not followed. If the path you pass is itself a symlink, its target is archived.
-- Special files (devices, sockets, FIFOs) are skipped with a warning.
+
+### What it doesn't
+
+- **The sender isn't authenticated.** Like age itself, anyone who has your *public* key can create a file that you'll be able to decrypt. Treat archives from unknown sources as untrusted input. katenc is hardened for that (see below), but it doesn't prove who made a file. Sign files separately (for example with `ssh-keygen -Y sign` or minisign) if you need that.
+- **Weak passphrases can be guessed offline.** scrypt slows this down but can't stop it. katenc warns below 12 characters. Prefer keys, or long random passphrases.
+- **`KATENC_PASSPHRASE`** is visible to other processes running as the same user and to child processes. Use it only in controlled automation.
+
+### Decrypting untrusted files
+
+Extraction assumes the archive may be malicious:
+
+- Entries with absolute paths, `..`, or paths naming the destination itself are rejected.
+- Nothing is ever written through a symlink. Pre-existing symlinks in the destination are refused, and archive symlinks are created last.
+- Symlinks whose targets leave the destination are removed, **including through chains of other symlinks** (for example `a -> b/..` where `b -> ..`).
+- Only regular files, directories and symlinks are created; devices, FIFOs and hard links are skipped. Modes are limited to `0777` (setuid, setgid and sticky bits are dropped) and your umask is applied.
+- Permissions of directories that already existed (for example `~/.ssh`) are never changed.
+- Memory use is bounded: zstd windows are capped at 128 MiB, and scrypt work factors above age's default limit (2^22) are refused.
+- Existing files are never overwritten without `-f`.
+
+Decryption streams: files are written as authenticated data arrives. **If the file is truncated or corrupted part-way, extraction stops with an error and files already written may be an incomplete set.** Every byte written has been authenticated, but the set may be incomplete. Extract into an empty directory if that matters.
+
+### Encrypting
+
+- Output is written to a temp file in the target directory, then moved into place only on success. Ctrl-C removes it, and also restores terminal echo if you were at a prompt.
+- The output file is never archived into itself, even when reached through a symlinked path.
+- Symlinks inside a directory are stored as links, not followed. If the path you pass is itself a symlink, its target is archived. Special files (devices, sockets, FIFOs) are skipped with a warning.
+- A file that changes size while being archived aborts the run instead of producing a corrupt archive.
+
+Report security issues privately using GitHub's "Report a vulnerability" button on this repository.
 
 ## Development
 
 ```sh
-go test ./...
+go vet ./...
+go test -race ./...
 ```
+
+CI runs formatting, vet and race-enabled tests on Linux and macOS against both the minimum and the latest Go, plus a cross-build of every release target and `govulncheck`.
+
+Releases: push a tag such as `v1.0.0`. The release workflow builds static binaries for Linux, macOS, Windows and FreeBSD with the latest Go, then publishes them with `SHA256SUMS`.

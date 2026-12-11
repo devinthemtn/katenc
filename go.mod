@@ -1,4 +1,4 @@
-module katenc
+module github.com/devinthemtn/katenc
 
 go 1.22.2
 

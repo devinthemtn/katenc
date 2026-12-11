@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"filippo.io/age"
@@ -104,7 +105,7 @@ func parseRecipientsFile(name string) ([]age.Recipient, error) {
 			if comment != "" {
 				comment = " (" + comment + ")"
 			}
-			fmt.Fprintf(os.Stderr, "katenc: warning: %s:%d: skipping unsupported %s key%s\n", name, i+1, pk.Type(), comment)
+			warnf("%s:%d: skipping unsupported %s key%s", name, i+1, pk.Type(), comment)
 			continue
 		}
 		r, err := parseRecipient(line)
@@ -189,11 +190,12 @@ func (*lazyScryptIdentity) Unwrap(stanzas []*age.Stanza) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Keep age's default max work factor (2^22): a crafted file can't make
+	// us burn unbounded CPU and memory on scrypt.
 	id, err := age.NewScryptIdentity(pass)
 	if err != nil {
 		return nil, err
 	}
-	id.SetMaxWorkFactor(30)
 	key, err := id.Unwrap(stanzas)
 	if errors.Is(err, age.ErrIncorrectIdentity) {
 		return nil, errors.New("incorrect passphrase")
@@ -223,25 +225,50 @@ func getPassphrase(confirm bool) (string, error) {
 		if p != p2 {
 			return "", errors.New("passphrases do not match")
 		}
+		if len([]rune(p)) < minPassphraseLen {
+			warnf("passphrase is shorter than %d characters; anyone who gets the file can try to guess it offline", minPassphraseLen)
+		}
 	}
 	return p, nil
 }
 
+const minPassphraseLen = 12
+
+// termState lets the interrupt handler turn echo back on if Ctrl-C arrives
+// mid-prompt.
+var termState struct {
+	sync.Mutex
+	fd    int
+	state *term.State
+}
+
+func restoreTerminal() {
+	termState.Lock()
+	defer termState.Unlock()
+	if termState.state != nil {
+		term.Restore(termState.fd, termState.state)
+		termState.state = nil
+	}
+}
+
 func readPassword(prompt string) (string, error) {
-	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
-	if err != nil {
-		if term.IsTerminal(int(os.Stdin.Fd())) {
-			fmt.Fprint(os.Stderr, prompt)
-			b, err := term.ReadPassword(int(os.Stdin.Fd()))
-			fmt.Fprintln(os.Stderr)
-			return string(b), err
-		}
+	in, out := os.Stdin, os.Stderr
+	if tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0); err == nil {
+		defer tty.Close()
+		in, out = tty, tty
+	} else if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return "", fmt.Errorf("no terminal available for passphrase prompt; set %s", passphraseEnv)
 	}
-	defer tty.Close()
-	fmt.Fprint(tty, prompt)
-	b, err := term.ReadPassword(int(tty.Fd()))
-	fmt.Fprintln(tty)
+	fd := int(in.Fd())
+	if st, err := term.GetState(fd); err == nil {
+		termState.Lock()
+		termState.fd, termState.state = fd, st
+		termState.Unlock()
+		defer restoreTerminal()
+	}
+	fmt.Fprint(out, prompt)
+	b, err := term.ReadPassword(fd)
+	fmt.Fprintln(out)
 	return string(b), err
 }
 
