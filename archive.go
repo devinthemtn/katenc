@@ -14,13 +14,15 @@ import (
 // writeTar archives src (a file or directory) into w. Entries are named
 // relative to src's parent, so "dir/..." or "file.txt". Symlinks are stored
 // as links, not followed. Files that are the same as any in skip (e.g. the
-// output being written) are left out.
-func writeTar(w io.Writer, src string, skip []os.FileInfo) error {
+// output being written) are left out. It returns everything it archived,
+// in walk order, so callers can later delete exactly that and nothing more.
+func writeTar(w io.Writer, src string, skip []os.FileInfo) ([]entry, error) {
 	base := filepath.Base(src)
 	if base == string(filepath.Separator) || base == "." || base == ".." {
-		return fmt.Errorf("cannot archive %q: pick a named file or directory", src)
+		return nil, fmt.Errorf("cannot archive %q: pick a named file or directory", src)
 	}
 	tw := tar.NewWriter(w)
+	var archived []entry
 
 	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -82,12 +84,13 @@ func writeTar(w io.Writer, src string, skip []os.FileInfo) error {
 				return fmt.Errorf("%s: %w", path, err)
 			}
 		}
+		archived = append(archived, entry{path, info})
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return tw.Close()
+	return archived, tw.Close()
 }
 
 // extractTar unpacks r into dest. The archive is untrusted, so:

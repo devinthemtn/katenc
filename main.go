@@ -18,9 +18,11 @@ import (
 const usage = `katenc - compress (zstd) and encrypt (age) files and directories
 
 Usage:
-  katenc encrypt [-r KEY]... [-R recipients.txt]... [-o out] [-l level] [-f] <file|dir>
+  katenc encrypt [-r KEY]... [-R recipients.txt]... [-o out] [-l level] [-f]
+                 [-shred [-passes N] [-y]] <file|dir>
   katenc decrypt [-i key.txt]... [-o outdir] [-f] <file.tar.zst.age>
   katenc keygen  [-o key.txt] [-f] [-pq]
+  katenc shred   [-passes N] [-y] <file|dir>...
   katenc version
 
 Recipients (-r, or one per line in -R files) can be age keys (age1...),
@@ -33,6 +35,10 @@ With no -r/-R, encrypt uses a passphrase. Decrypt prompts for one if the
 file was passphrase-encrypted. Set KATENC_PASSPHRASE to skip the prompt.
 
 Levels: fastest, default, better (default), best
+
+-shred deletes the source only after the output is written (and, for
+passphrase files, test-decrypted). Secure deletion is best effort: SSDs,
+copy-on-write filesystems, snapshots and backups can keep copies.
 `
 
 type multiFlag []string
@@ -63,6 +69,8 @@ func main() {
 		err = cmdDecrypt(os.Args[2:])
 	case "keygen":
 		err = cmdKeygen(os.Args[2:])
+	case "shred":
+		err = cmdShred(os.Args[2:])
 	case "version", "-version", "--version":
 		fmt.Println("katenc", version())
 		return
@@ -107,12 +115,18 @@ func cmdEncrypt(args []string) error {
 	out := fs.String("o", "", "output file (default <name>.tar.zst.age)")
 	lvl := fs.String("l", "better", "compression level: fastest|default|better|best")
 	force := fs.Bool("f", false, "overwrite existing output")
+	shred := fs.Bool("shred", false, "securely delete the source after encrypting (best effort, see README)")
+	passes := fs.Int("passes", 1, "overwrite passes when shredding")
+	yes := fs.Bool("y", false, "with -shred: don't ask for confirmation")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 1 {
 		return fmt.Errorf("encrypt needs exactly one file or directory")
+	}
+	if *passes < 1 {
+		return fmt.Errorf("-passes must be at least 1")
 	}
 	src := pos[0]
 	if _, err := os.Stat(src); err != nil {
@@ -137,15 +151,95 @@ func cmdEncrypt(args []string) error {
 		*out = filepath.Base(abs) + ".tar.zst.age"
 	}
 
-	recipients, err := buildRecipients(recips, recipFiles)
+	if *shred {
+		if err := refuseDangerousTarget(src); err != nil {
+			return err
+		}
+	}
+	recipients, verifyIDs, err := buildRecipientsVerify(recips, recipFiles)
 	if err != nil {
 		return err
 	}
-	if err := Encrypt(src, *out, recipients, level, *force); err != nil {
+	archived, err := encrypt(src, *out, recipients, level, *force)
+	if err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "wrote %s\n", *out)
-	return nil
+	if !*shred {
+		return nil
+	}
+
+	// Only delete once the output is known good.
+	if verifyIDs != nil {
+		if err := verifyArchive(*out, verifyIDs, archived); err != nil {
+			return fmt.Errorf("verification of %s failed, source NOT deleted: %w", *out, err)
+		}
+		fmt.Fprintln(os.Stderr, "verified: output decrypts and matches the source")
+	} else {
+		fmt.Fprintln(os.Stderr, "note: encrypted to public keys, so katenc can't test-decrypt it; "+
+			"make sure you (or the recipient) hold a matching private key before deleting")
+	}
+	files, bytes := summarizeEntries(archived)
+	if !*yes {
+		ok, err := confirm(fmt.Sprintf("Permanently destroy %s (%d file(s), %s)? This cannot be undone.",
+			src, files, humanBytes(bytes)))
+		if err != nil {
+			return fmt.Errorf("%w (the encrypted file was written; source kept)", err)
+		}
+		if !ok {
+			fmt.Fprintln(os.Stderr, "source kept")
+			return nil
+		}
+	}
+	res, err := shredEntries(archived, shredOptions{passes: *passes})
+	if res != nil {
+		reportShred(res)
+	}
+	return err
+}
+
+func cmdShred(args []string) error {
+	fs := flag.NewFlagSet("shred", flag.ExitOnError)
+	passes := fs.Int("passes", 1, "overwrite passes")
+	yes := fs.Bool("y", false, "don't ask for confirmation")
+	pos, err := parseInterspersed(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) == 0 {
+		return fmt.Errorf("shred needs at least one file or directory")
+	}
+	if *passes < 1 {
+		return fmt.Errorf("-passes must be at least 1")
+	}
+	var all []entry
+	for _, p := range pos {
+		if err := refuseDangerousTarget(p); err != nil {
+			return err
+		}
+		es, err := collectForShred(p)
+		if err != nil {
+			return err
+		}
+		all = append(all, es...)
+	}
+	files, bytes := summarizeEntries(all)
+	if !*yes {
+		ok, err := confirm(fmt.Sprintf("Permanently destroy %s (%d file(s), %s)? This cannot be undone.",
+			strings.Join(pos, ", "), files, humanBytes(bytes)))
+		if err != nil {
+			return err
+		}
+		if !ok {
+			fmt.Fprintln(os.Stderr, "nothing deleted")
+			return nil
+		}
+	}
+	res, err := shredEntries(all, shredOptions{passes: *passes})
+	if res != nil {
+		reportShred(res)
+	}
+	return err
 }
 
 func cmdDecrypt(args []string) error {

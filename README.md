@@ -63,9 +63,10 @@ If the private key is passphrase-protected, katenc prompts for its passphrase, b
 ## Usage
 
 ```
-katenc encrypt [-r KEY]... [-R FILE]... [-o OUT] [-l LEVEL] [-f] <file|dir>
+katenc encrypt [-r KEY]... [-R FILE]... [-o OUT] [-l LEVEL] [-f] [-shred [-passes N] [-y]] <file|dir>
 katenc decrypt [-i FILE]... [-o DIR] [-f] <file.tar.zst.age>
 katenc keygen  [-o FILE] [-f] [-pq]
+katenc shred   [-passes N] [-y] <file|dir>...
 katenc version
 ```
 
@@ -80,6 +81,9 @@ Flags can go before or after the path. Short aliases: `enc`/`e` and `dec`/`d`.
 | `-o OUT` | Output file. Default: `<name>.tar.zst.age` in the current directory. |
 | `-l LEVEL` | zstd level: `fastest`, `default`, `better` (default) or `best`. |
 | `-f` | Overwrite the output file if it exists. |
+| `-shred` | After encrypting, securely delete the source. See [Secure deletion](#secure-deletion). |
+| `-passes N` | With `-shred`: random overwrite passes (default 1). |
+| `-y` | With `-shred`: don't ask for confirmation. |
 
 With no `-r`/`-R`, katenc encrypts with a passphrase instead.
 
@@ -102,6 +106,15 @@ With no `-i`, katenc prompts for a passphrase if the file was passphrase-encrypt
 | `-pq` | Generate a post-quantum key (ML-KEM-768 + X25519 hybrid). |
 
 The public key is printed to stderr.
+
+### `shred`
+
+Securely deletes files or directories without encrypting anything.
+
+| Flag | Description |
+|------|-------------|
+| `-passes N` | Random overwrite passes (default 1). |
+| `-y` | Don't ask for confirmation. Required when there's no terminal. |
 
 ### Post-quantum keys
 
@@ -176,6 +189,28 @@ Prefer keys over `KATENC_PASSPHRASE` where you can, since environment variables 
 age -d -i key.txt backup.tar.zst.age | zstd -d | tar -x
 ```
 
+## Secure deletion
+
+`encrypt -shred` encrypts, then destroys the original. `shred` just destroys:
+
+```sh
+katenc encrypt taxes/ -shred                 # encrypt, verify, confirm, then shred taxes/
+katenc encrypt taxes/ -R ~/.ssh/id_ed25519.pub -shred -y   # no prompt (scripts)
+katenc shred old-notes.txt drafts/           # shred only, no encryption
+```
+
+Each regular file is overwritten with random data (`-passes` times), flushed to disk, truncated, renamed to a random name and removed. Symlinks are removed, never followed. Directories are removed once empty.
+
+**Safeguards:**
+
+- **Verify first.** With a passphrase, katenc test-decrypts the whole output and checks it against what was archived before deleting anything. With public keys it can't, since it doesn't have the private key, and it reminds you to make sure someone does. **If you encrypt to someone else's key and shred, only they can recover the data.**
+- **Only what was archived.** Files added during encryption are never touched. Files that changed afterwards are kept, with a warning.
+- **Confirmation.** You're asked before anything is destroyed. Without a terminal, `-y` is required.
+- **No collateral damage.** Symlinks are never followed. A file with other hard links is unlinked but not overwritten, since overwriting would destroy the other copies' data. `shred` doesn't cross into other mounted filesystems, and it refuses `/` and your home directory.
+- If encryption fails, nothing is deleted.
+
+> **⚠️ Overwriting is best-effort on modern storage.** It reliably destroys data only where the filesystem rewrites the same disk blocks, typically ext4 or XFS on a spinning hard drive. Old copies can survive on **SSDs and flash** (wear levelling remaps writes), **copy-on-write filesystems** (btrfs, ZFS, APFS), **snapshots and backups** (Time Machine, btrfs and LVM snapshots, cloud sync), **swap**, and **virtual disks** (VMs, WSL). This is true of every overwrite tool, including GNU `shred` and `srm`. The robust protection is **full-disk encryption** (LUKS, FileVault, BitLocker), ideally with data that was never stored unencrypted. One pass is enough on modern hard drives; more passes don't help on SSDs.
+
 ## Why katenc?
 
 ### Why I built this
@@ -211,6 +246,7 @@ But that pipeline is easy to get subtly wrong. A half-written output can be left
 | SSH keys / GitHub `.keys` | ✅ | ❌ (planned) | ❌ | — | ✅ (manual) | — |
 | Multiple recipients | ✅ | ❌ | ✅ | — | ✅ | — |
 | Post-quantum keys | ✅ `keygen -pq` | — | ✅ | — | ✅ (age ≥ 1.3) | — |
+| Secure-delete the source | ✅ `-shred`, verified first | — | — | — | manual (`shred`) | — |
 | Streams large data | ✅ | ❌ reads everything into memory | — | — | ✅ | ✅ |
 | Hardened extraction of untrusted archives | ✅ | not documented | — | — | depends on your `tar` | n/a |
 | Opens without the tool | ✅ `age`/`zstd`/`tar` | ✅ `age`/`tar` | — | — | ✅ | ❌ needs the tool |

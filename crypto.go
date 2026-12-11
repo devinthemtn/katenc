@@ -41,34 +41,46 @@ func parseRecipient(s string) (age.Recipient, error) {
 // buildRecipients parses -r values and -R files. If none were given it
 // falls back to a passphrase (scrypt) recipient.
 func buildRecipients(keys, files []string) ([]age.Recipient, error) {
+	rs, _, err := buildRecipientsVerify(keys, files)
+	return rs, err
+}
+
+// buildRecipientsVerify is buildRecipients, also returning identities that
+// can decrypt the result when katenc knows them (the passphrase case), so
+// the output can be verified before anything is deleted.
+func buildRecipientsVerify(keys, files []string) ([]age.Recipient, []age.Identity, error) {
 	var out []age.Recipient
 	for _, k := range keys {
 		r, err := parseRecipient(k)
 		if err != nil {
-			return nil, fmt.Errorf("invalid recipient %q: %w", k, err)
+			return nil, nil, fmt.Errorf("invalid recipient %q: %w", k, err)
 		}
 		out = append(out, r)
 	}
 	for _, f := range files {
 		rs, err := parseRecipientsFile(f)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		out = append(out, rs...)
 	}
 	if len(out) > 0 {
-		return out, checkRecipientMix(out)
+		return out, nil, checkRecipientMix(out)
 	}
 
 	pass, err := getPassphrase(true)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	r, err := age.NewScryptRecipient(pass)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return []age.Recipient{r}, nil
+	id, err := age.NewScryptIdentity(pass)
+	if err != nil {
+		return nil, nil, err
+	}
+	return []age.Recipient{r}, []age.Identity{id}, nil
 }
 
 // checkRecipientMix rejects mixing post-quantum and classic recipients:

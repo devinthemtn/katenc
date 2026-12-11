@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/tar"
 	"bufio"
 	"errors"
 	"fmt"
@@ -20,30 +21,36 @@ const maxDecoderWindow = 128 << 20
 
 // Encrypt streams src through tar -> zstd -> age into out. The output is
 // written to a temp file and moved into place only on success.
-func Encrypt(src, out string, recipients []age.Recipient, level zstd.EncoderLevel, force bool) (err error) {
+func Encrypt(src, out string, recipients []age.Recipient, level zstd.EncoderLevel, force bool) error {
+	_, err := encrypt(src, out, recipients, level, force)
+	return err
+}
+
+// encrypt is Encrypt, also returning what was archived.
+func encrypt(src, out string, recipients []age.Recipient, level zstd.EncoderLevel, force bool) (archived []entry, err error) {
 	src, err = filepath.Abs(src)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Archive the target of a symlinked root, not the link itself.
 	if src, err = filepath.EvalSymlinks(src); err != nil {
-		return err
+		return nil, err
 	}
 	out, err = filepath.Abs(out)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	outInfo, statErr := os.Lstat(out)
 	switch {
 	case statErr == nil && !force:
-		return fmt.Errorf("%s already exists (use -f to overwrite)", out)
+		return nil, fmt.Errorf("%s already exists (use -f to overwrite)", out)
 	case statErr != nil && !errors.Is(statErr, fs.ErrNotExist):
-		return statErr
+		return nil, statErr
 	}
 
 	tmp, err := os.CreateTemp(filepath.Dir(out), ".katenc-*.tmp")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	removeOnInterrupt(tmp.Name())
 	defer func() {
@@ -67,35 +74,45 @@ func Encrypt(src, out string, recipients []age.Recipient, level zstd.EncoderLeve
 	bw := bufio.NewWriterSize(tmp, 1<<20)
 	aw, err := age.Encrypt(bw, recipients...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	zw, err := zstd.NewWriter(aw, zstd.WithEncoderLevel(level))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err = writeTar(zw, src, skip); err != nil {
+	if archived, err = writeTar(zw, src, skip); err != nil {
 		zw.Close()
-		return err
+		return nil, err
 	}
 	if err = zw.Close(); err != nil {
-		return err
+		return nil, err
 	}
 	if err = aw.Close(); err != nil {
-		return err
+		return nil, err
 	}
 	if err = bw.Flush(); err != nil {
-		return err
+		return nil, err
 	}
 	if err = tmp.Sync(); err != nil {
-		return err
+		return nil, err
 	}
 	if err = tmp.Close(); err != nil {
-		return err
+		return nil, err
 	}
 	if force {
-		return os.Rename(tmp.Name(), out)
+		err = os.Rename(tmp.Name(), out)
+	} else {
+		err = renameNoReplace(tmp.Name(), out)
 	}
-	return renameNoReplace(tmp.Name(), out)
+	if err != nil {
+		return nil, err
+	}
+	// Make the rename itself durable before anyone deletes the source.
+	if d, derr := os.Open(filepath.Dir(out)); derr == nil {
+		d.Sync()
+		d.Close()
+	}
+	return archived, nil
 }
 
 // renameNoReplace moves tmp to out, failing if out appeared in the meantime.
@@ -142,6 +159,51 @@ func Decrypt(in, dest string, identities []age.Identity, force bool) error {
 		return fmt.Errorf("integrity check failed after extraction: %w", err)
 	}
 	return nil
+}
+
+// verifyArchive decrypts and decompresses the whole file at path without
+// extracting anything, and checks it holds exactly the archived entries
+// with the right sizes.
+func verifyArchive(path string, ids []age.Identity, archived []entry) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	ar, err := age.Decrypt(bufio.NewReaderSize(f, 1<<20), ids...)
+	if err != nil {
+		return err
+	}
+	zr, err := zstd.NewReader(ar, zstd.WithDecoderMaxWindow(maxDecoderWindow))
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+	tr := tar.NewReader(zr)
+	n := 0
+	for ; ; n++ {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if n >= len(archived) {
+			return errors.New("archive has more entries than were written")
+		}
+		if want := archived[n].info; want.Mode().IsRegular() && hdr.Size != want.Size() {
+			return fmt.Errorf("size mismatch for %s", hdr.Name)
+		}
+		if _, err := io.Copy(io.Discard, tr); err != nil {
+			return err
+		}
+	}
+	if n != len(archived) {
+		return fmt.Errorf("archive has %d entries, expected %d", n, len(archived))
+	}
+	_, err = io.Copy(io.Discard, zr) // let age authenticate the final chunk
+	return err
 }
 
 // Interrupt handling: main's signal handler removes this path and restores
