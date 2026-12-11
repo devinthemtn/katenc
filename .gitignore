@@ -1,0 +1,7 @@
+# build output
+/katenc
+
+# never commit encrypted output or keys
+*.age
+key.txt
+*.key
