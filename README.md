@@ -163,6 +163,56 @@ Prefer keys over `KATENC_PASSPHRASE` where you can, since environment variables 
 age -d -i key.txt backup.tar.zst.age | zstd -d | tar -x
 ```
 
+## Why katenc?
+
+### Why I built this
+
+I wanted one command that turns a file or folder into a single encrypted file I can safely put anywhere: cloud storage, a USB stick, an email attachment. I also wanted to be able to open that file years from now, even if katenc no longer exists.
+
+You can already do this with a shell pipeline:
+
+```sh
+tar -c mydir | zstd | age -r age1... > mydir.tar.zst.age
+```
+
+But that pipeline is easy to get subtly wrong. A half-written output can be left behind when something fails, and existing files can be overwritten by accident. Extracting an archive you didn't create can also be dangerous: a malicious tar can write outside the target folder or loosen permissions. I wanted one tool that gets these details right, accepts the keys I already have (SSH keys, including anyone's GitHub keys), and still produces a completely standard file.
+
+### Design goals
+
+1. **No lock-in.** The output is plain tar + zstd + age. If katenc disappears, `age -d | zstd -d | tar x` still opens every file it ever made.
+2. **Well-reviewed crypto only.** Encryption is age; katenc adds no cryptography of its own.
+3. **Use the keys you have.** age keys, SSH keys (ed25519/RSA) or a plain password, with as many recipients as you like.
+4. **Safe by default.** Atomic writes, no overwriting without `-f`, and extraction hardened against malicious archives.
+5. **Any size.** Everything streams, so a 100 GB folder needs no more memory than a 1 KB file.
+
+### How it compares
+
+| | katenc | [bottle](https://github.com/sts10/bottle-rs) | [agevault](https://github.com/ndavd/agevault) | [gfc](https://github.com/soyart/gfc) | `tar \| age` pipeline | [restic](https://restic.net) / [kopia](https://kopia.io) |
+|---|---|---|---|---|---|---|
+| Language | Go | Rust | Go | Go | shell | Go |
+| Folder → one portable encrypted file | ✅ | ✅ | ✅ locks the folder into `<vault>.age` | via a separate `tar` step | ✅ | ❌ backup repository |
+| Encryption | age | age | age (incl. post-quantum keys) | AES-256-GCM / ChaCha20-Poly1305 / RSA-OAEP | age | own format |
+| Compression | zstd (4 levels) | gzip | — | zstd (`-c`) | your choice | zstd |
+| Password | ✅ | ❌ | key file protected by a passphrase | ✅ | ✅ | ✅ |
+| age keys | ✅ any | one fixed key | ✅ | ❌ (RSA PEM keys instead) | ✅ | — |
+| SSH keys / GitHub `.keys` | ✅ | ❌ (planned) | ❌ | — | ✅ (manual) | — |
+| Multiple recipients | ✅ | ❌ | ✅ | — | ✅ | — |
+| Streams large data | ✅ | ❌ reads everything into memory | — | — | ✅ | ✅ |
+| Hardened extraction of untrusted archives | ✅ | not documented | — | — | depends on your `tar` | n/a |
+| Opens without the tool | ✅ `age`/`zstd`/`tar` | ✅ `age`/`tar` | — | — | ✅ | ❌ needs the tool |
+| Deduplication, snapshots, incremental backups | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
+
+"—" means it isn't applicable, or the project doesn't document it. Comparisons reflect each project's README as of December 2026.
+
+### Where katenc fits
+
+- **Use katenc** to encrypt a file or folder into one self-contained file to store, send or archive, especially to someone's SSH or age public key.
+- **Use bottle** if you want the same idea with zero setup and a single fixed key, and you're working with small data. Its author describes it as a personal "toy" and recommends restic for real backups.
+- **Use agevault** for a lock/unlock workflow on a folder you keep coming back to: it encrypts the folder to a list of age recipients and unlocks it with a passphrase-protected key, with optional post-quantum keys.
+- **Use gfc** if you want a choice of ciphers (AES-256, ChaCha20, RSA) rather than age's format.
+- **Use the raw `tar | zstd | age` pipeline** when you're already in a script and trust the archive. katenc's output is identical in format, so the two are interchangeable.
+- **Use restic or kopia** for ongoing backups of the same data: they deduplicate and keep snapshot history, which katenc doesn't try to do. The trade-off is that you need the tool itself to restore.
+
 ## Security
 
 ### What katenc protects
