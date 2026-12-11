@@ -20,11 +20,12 @@ const usage = `katenc - compress (zstd) and encrypt (age) files and directories
 Usage:
   katenc encrypt [-r KEY]... [-R recipients.txt]... [-o out] [-l level] [-f] <file|dir>
   katenc decrypt [-i key.txt]... [-o outdir] [-f] <file.tar.zst.age>
-  katenc keygen  [-o key.txt] [-f]
+  katenc keygen  [-o key.txt] [-f] [-pq]
   katenc version
 
-Recipients (-r, or one per line in -R files) can be age keys (age1...) or
-SSH public keys (ssh-ed25519 / ssh-rsa), e.g. -R ~/.ssh/id_ed25519.pub.
+Recipients (-r, or one per line in -R files) can be age keys (age1...),
+post-quantum age keys (age1pq1..., from keygen -pq) or SSH public keys
+(ssh-ed25519 / ssh-rsa), e.g. -R ~/.ssh/id_ed25519.pub.
 Identities (-i) can be age key files or SSH private keys, e.g.
 -i ~/.ssh/id_ed25519 (passphrase-protected keys are prompted for).
 
@@ -101,7 +102,7 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 func cmdEncrypt(args []string) error {
 	fs := flag.NewFlagSet("encrypt", flag.ExitOnError)
 	var recips, recipFiles multiFlag
-	fs.Var(&recips, "r", "recipient public key (age1... or ssh-ed25519/ssh-rsa ...), repeatable")
+	fs.Var(&recips, "r", "recipient public key (age1..., age1pq1... or ssh-ed25519/ssh-rsa ...), repeatable")
 	fs.Var(&recipFiles, "R", "file of recipient public keys (age or SSH, e.g. ~/.ssh/id_ed25519.pub), repeatable")
 	out := fs.String("o", "", "output file (default <name>.tar.zst.age)")
 	lvl := fs.String("l", "better", "compression level: fastest|default|better|best")
@@ -175,11 +176,12 @@ func cmdKeygen(args []string) error {
 	fs := flag.NewFlagSet("keygen", flag.ExitOnError)
 	out := fs.String("o", "", "write key to file (default stdout)")
 	force := fs.Bool("f", false, "overwrite existing key file")
+	pq := fs.Bool("pq", false, "generate a post-quantum (ML-KEM-768 + X25519) key")
 	if _, err := parseInterspersed(fs, args); err != nil {
 		return err
 	}
 	if *out == "" {
-		pub, err := keygen(os.Stdout)
+		pub, err := keygen(os.Stdout, *pq)
 		if err != nil {
 			return err
 		}
@@ -200,7 +202,7 @@ func cmdKeygen(args []string) error {
 		}
 		return err
 	}
-	pub, err := keygen(f)
+	pub, err := keygen(f, *pq)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}

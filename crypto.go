@@ -19,11 +19,13 @@ import (
 // passphraseEnv lets scripts supply a passphrase without a TTY prompt.
 const passphraseEnv = "KATENC_PASSPHRASE"
 
-// parseRecipient accepts an age X25519 key (age1...) or an SSH public key
-// (ssh-ed25519 / ssh-rsa, as found in .pub or authorized_keys files).
+// parseRecipient accepts an age key (age1... or post-quantum age1pq1...) or
+// an SSH public key (ssh-ed25519 / ssh-rsa, as in .pub or authorized_keys).
 func parseRecipient(s string) (age.Recipient, error) {
 	s = strings.TrimSpace(s)
 	switch {
+	case strings.HasPrefix(s, "age1pq1"):
+		return age.ParseHybridRecipient(s)
 	case strings.HasPrefix(s, "age1"):
 		return age.ParseX25519Recipient(s)
 	case strings.HasPrefix(s, "ssh-"):
@@ -32,7 +34,7 @@ func parseRecipient(s string) (age.Recipient, error) {
 		if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(s)); err == nil {
 			return nil, fmt.Errorf("SSH key type %s is not supported by age (use ssh-ed25519 or ssh-rsa)", pk.Type())
 		}
-		return nil, errors.New("unknown recipient type (want age1... or ssh-ed25519/ssh-rsa)")
+		return nil, errors.New("unknown recipient type (want age1..., age1pq1... or ssh-ed25519/ssh-rsa)")
 	}
 }
 
@@ -55,7 +57,7 @@ func buildRecipients(keys, files []string) ([]age.Recipient, error) {
 		out = append(out, rs...)
 	}
 	if len(out) > 0 {
-		return out, nil
+		return out, checkRecipientMix(out)
 	}
 
 	pass, err := getPassphrase(true)
@@ -67,6 +69,23 @@ func buildRecipients(keys, files []string) ([]age.Recipient, error) {
 		return nil, err
 	}
 	return []age.Recipient{r}, nil
+}
+
+// checkRecipientMix rejects mixing post-quantum and classic recipients:
+// age refuses it, since a classic recipient would undo the post-quantum
+// protection. Say so plainly instead of age's generic label error.
+func checkRecipientMix(rs []age.Recipient) error {
+	pq := 0
+	for _, r := range rs {
+		if _, ok := r.(*age.HybridRecipient); ok {
+			pq++
+		}
+	}
+	if pq > 0 && pq < len(rs) {
+		return errors.New("post-quantum keys (age1pq1...) can't be mixed with classic age or SSH keys in one file; " +
+			"use only post-quantum keys, or only classic ones")
+	}
+	return nil
 }
 
 // buildIdentities parses -i files. If none were given, it returns an identity
@@ -272,14 +291,24 @@ func readPassword(prompt string) (string, error) {
 	return string(b), err
 }
 
-// keygen writes a new X25519 identity to w and returns its public key.
-func keygen(w io.Writer) (string, error) {
-	id, err := age.GenerateX25519Identity()
-	if err != nil {
-		return "", err
+// keygen writes a new identity to w and returns its public key: X25519 by
+// default, or a post-quantum hybrid (ML-KEM-768 + X25519) key with pq.
+func keygen(w io.Writer, pq bool) (string, error) {
+	var pub, priv string
+	if pq {
+		id, err := age.GenerateHybridIdentity()
+		if err != nil {
+			return "", err
+		}
+		pub, priv = id.Recipient().String(), id.String()
+	} else {
+		id, err := age.GenerateX25519Identity()
+		if err != nil {
+			return "", err
+		}
+		pub, priv = id.Recipient().String(), id.String()
 	}
-	pub := id.Recipient().String()
-	_, err = fmt.Fprintf(w, "# created: %s\n# public key: %s\n%s\n",
-		time.Now().Format(time.RFC3339), pub, id.String())
+	_, err := fmt.Fprintf(w, "# created: %s\n# public key: %s\n%s\n",
+		time.Now().Format(time.RFC3339), pub, priv)
 	return pub, err
 }

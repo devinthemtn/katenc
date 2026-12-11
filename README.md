@@ -15,7 +15,7 @@ file/dir → tar → zstd → age → name.tar.zst.age
 
 **Prebuilt binaries:** download one from the [Releases](https://github.com/devinthemtn/katenc/releases) page and check it against `SHA256SUMS`.
 
-**From source** (Go 1.22+; use the latest Go release for builds you depend on, since it carries security fixes for the standard library's tar reader):
+**From source:** you need Go 1.21 or newer. katenc requires Go 1.26, but Go 1.21 and later download the right toolchain automatically the first time you build.
 
 ```sh
 go install github.com/devinthemtn/katenc@latest
@@ -65,7 +65,7 @@ If the private key is passphrase-protected, katenc prompts for its passphrase, b
 ```
 katenc encrypt [-r KEY]... [-R FILE]... [-o OUT] [-l LEVEL] [-f] <file|dir>
 katenc decrypt [-i FILE]... [-o DIR] [-f] <file.tar.zst.age>
-katenc keygen  [-o FILE] [-f]
+katenc keygen  [-o FILE] [-f] [-pq]
 katenc version
 ```
 
@@ -75,7 +75,7 @@ Flags can go before or after the path. Short aliases: `enc`/`e` and `dec`/`d`.
 
 | Flag | Description |
 |------|-------------|
-| `-r KEY` | Recipient public key: `age1…`, `ssh-ed25519 …` or `ssh-rsa …`. Repeatable. |
+| `-r KEY` | Recipient public key: `age1…`, post-quantum `age1pq1…`, `ssh-ed25519 …` or `ssh-rsa …`. Repeatable. |
 | `-R FILE` | File of recipient keys, one per line (`#` comments allowed). A `.pub` file works as-is. Repeatable. |
 | `-o OUT` | Output file. Default: `<name>.tar.zst.age` in the current directory. |
 | `-l LEVEL` | zstd level: `fastest`, `default`, `better` (default) or `best`. |
@@ -99,8 +99,21 @@ With no `-i`, katenc prompts for a passphrase if the file was passphrase-encrypt
 |------|-------------|
 | `-o FILE` | Write the key here (mode `0600`). Default: stdout. |
 | `-f` | Overwrite an existing key file. |
+| `-pq` | Generate a post-quantum key (ML-KEM-768 + X25519 hybrid). |
 
 The public key is printed to stderr.
+
+### Post-quantum keys
+
+Ordinary age and SSH keys could in principle be broken by a large future quantum computer, which matters if someone stores your encrypted files today and decrypts them years from now. `keygen -pq` creates a hybrid key, which stays secure as long as *either* ML-KEM-768 or X25519 holds:
+
+```sh
+katenc keygen -pq -o pq-key.txt          # public key starts with age1pq1…
+katenc encrypt archive/ -r age1pq1...
+katenc decrypt archive.tar.zst.age -i pq-key.txt
+```
+
+Post-quantum public keys are much longer (about 2 KB). A file encrypted to them can't also be encrypted to classic age or SSH keys, because a classic key would undo the protection; katenc tells you if you try. Passphrase-encrypted files are not affected by quantum attacks in the same way. To open post-quantum files without katenc you need age 1.3 or newer.
 
 ## More examples
 
@@ -197,6 +210,7 @@ But that pipeline is easy to get subtly wrong. A half-written output can be left
 | age keys | ✅ any | one fixed key | ✅ | ❌ (RSA PEM keys instead) | ✅ | — |
 | SSH keys / GitHub `.keys` | ✅ | ❌ (planned) | ❌ | — | ✅ (manual) | — |
 | Multiple recipients | ✅ | ❌ | ✅ | — | ✅ | — |
+| Post-quantum keys | ✅ `keygen -pq` | — | ✅ | — | ✅ (age ≥ 1.3) | — |
 | Streams large data | ✅ | ❌ reads everything into memory | — | — | ✅ | ✅ |
 | Hardened extraction of untrusted archives | ✅ | not documented | — | — | depends on your `tar` | n/a |
 | Opens without the tool | ✅ `age`/`zstd`/`tar` | ✅ `age`/`tar` | — | — | ✅ | ❌ needs the tool |
