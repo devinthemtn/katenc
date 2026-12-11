@@ -6,7 +6,7 @@ Compress and encrypt a file or directory into a single file, and get it back.
 file/dir → tar → zstd → age → name.tar.zst.age
 ```
 
-- **Encryption: [age](https://age-encryption.org).** Modern, audited crypto (X25519 / ChaCha20-Poly1305). Encrypt to age keys, SSH keys or a passphrase.
+- **Encryption: [age](https://age-encryption.org).** Modern, widely reviewed, standardized crypto (X25519 / ChaCha20-Poly1305); see [why age](#why-age-for-encryption). Encrypt to age keys, SSH keys or a passphrase.
 - **Compression: [zstd](https://facebook.github.io/zstd/).** Fast, with a strong ratio, and multithreaded.
 - **Streams everything.** No unencrypted temp files touch the disk.
 - **Standard format.** Output can be opened with the regular `age`, `zstd` and `tar` tools; katenc isn't required.
@@ -232,6 +232,26 @@ But that pipeline is easy to get subtly wrong. A half-written output can be left
 3. **Use the keys you have.** age keys, SSH keys (ed25519/RSA) or a plain password, with as many recipients as you like.
 4. **Safe by default.** Atomic writes, no overwriting without `-f`, and extraction hardened against malicious archives.
 5. **Any size.** Everything streams, so a 100 GB folder needs no more memory than a 1 KB file.
+
+### Why age for encryption
+
+The cardinal rule of building encryption tools is *don't invent your own cryptography*. So the real decision was which existing, well-reviewed design to build on. I chose [age](https://age-encryption.org) for these reasons:
+
+- **It was designed for exactly this job.** age encrypts files, and nothing else: no email, no signing, no web of trust. That narrow scope means a small, readable [specification](https://age-encryption.org/v1) and little that can go wrong.
+- **There are no settings to get wrong.** age offers no choice of ciphers, modes or key sizes. Every file uses the same modern primitives: X25519 for keys, ChaCha20-Poly1305 for data, HKDF-SHA-256 and HMAC for the header, and scrypt for passwords. Tools that let you choose, like GPG, make it possible to choose badly. With age, the safe choice is the only one.
+- **Streaming authentication is built in.** Data is encrypted and authenticated in 64 KiB chunks, and the last chunk is specially marked. Tampering with or truncating any part of the file is detected, and decryption never releases unauthenticated data, even for files far larger than memory. Getting this right by hand with raw AES-GCM or ChaCha20 (nonce handling, chunk ordering, truncation) is where homemade tools usually fail.
+- **It uses the keys people already have.** Besides its own short keys (`age1…`), age natively accepts SSH ed25519 and RSA public keys. That's what lets katenc encrypt to anyone's GitHub `.keys`.
+- **It's ready for post-quantum.** age now supports hybrid ML-KEM-768 + X25519 keys (`katenc keygen -pq`), which stay secure if *either* algorithm holds.
+- **It's an open standard with several implementations.** The format is specified independently of any one program and implemented in Go (the reference), Rust ([rage](https://github.com/str4d/rage)) and TypeScript, among others. Files katenc writes today can be decrypted by any of them, even if katenc itself is gone. This is the "no lock-in" goal in practice.
+- **It's a native Go library.** The reference implementation is a Go package by Filippo Valsorda, formerly a lead on Go's cryptography libraries. katenc links it directly: no external binaries, no cgo, one static executable.
+
+**Why not the alternatives?**
+
+- **GPG/OpenPGP** is powerful but enormous: decades of legacy algorithms and formats, complex key management, and a long history of usability problems. For "encrypt this file to this key", it's far more machinery, and attack surface, than needed.
+- **Raw AES-GCM or ChaCha20** means designing your own file format: nonce management, chunking, authentication of each chunk, protection against truncation, and wrapping keys for multiple recipients. Each is a place to make a subtle, catastrophic mistake. age already solved these and published the design for review.
+- **ZIP or 7-Zip passwords** support passwords only, have no public-key encryption, and older ZIP encryption is outright broken.
+
+**What age doesn't do,** and why it's acceptable here: age doesn't sign files, so it can't prove who created one. See [Security](#security), and sign separately if you need that. It also doesn't hide the approximate file size. Neither matters for katenc's job of keeping a file's contents private and intact.
 
 ### How it compares
 
