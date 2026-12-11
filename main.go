@@ -39,7 +39,111 @@ Levels: fastest, default, better (default), best
 -shred deletes the source only after the output is written (and, for
 passphrase files, test-decrypted). Secure deletion is best effort: SSDs,
 copy-on-write filesystems, snapshots and backups can keep copies.
+
+Run 'katenc -h' for full help.
 `
+
+// fullHelp is the long help page shown by -h, --help and help.
+func fullHelp() string {
+	return `katenc ` + version() + `
+Compress (zstd) and encrypt (age) files and directories into one file,
+and get them back.
+
+  file/dir -> tar -> zstd -> age -> name.tar.zst.age
+
+The output is a standard format: it can also be opened with the regular
+age, zstd and tar tools.
+
+USAGE
+  katenc <command> [flags] <args>
+
+  Flags can go before or after the path.
+
+COMMANDS
+  encrypt, enc, e   Archive, compress and encrypt a file or directory
+  decrypt, dec, d   Decrypt and extract an archive
+  keygen            Generate an age key pair
+  shred             Securely delete files or directories
+  version           Print the version
+  help, -h, --help  Show this help
+
+ENCRYPT
+  katenc encrypt [flags] <file|dir>
+
+  -r KEY        Recipient public key: age1..., post-quantum age1pq1...,
+                ssh-ed25519 ... or ssh-rsa .... Repeatable.
+  -R FILE       File of recipient keys, one per line (# comments allowed).
+                A .pub file works as-is. Repeatable.
+  -o OUT        Output file (default: <name>.tar.zst.age)
+  -l LEVEL      zstd level: fastest, default, better (default), best
+  -f            Overwrite the output file if it exists
+  -shred        After encrypting, securely delete the source
+  -passes N     With -shred: random overwrite passes (default 1)
+  -y            With -shred: don't ask for confirmation
+
+  With no -r/-R, the file is encrypted with a passphrase instead.
+
+DECRYPT
+  katenc decrypt [flags] <file.tar.zst.age>
+
+  -i FILE       Identity: an age key file or SSH private key. Repeatable.
+                Passphrase-protected SSH keys are prompted for.
+  -o DIR        Directory to extract into (default: .)
+  -f            Overwrite existing files when extracting
+
+  With no -i, a passphrase is prompted for if the file needs one.
+
+KEYGEN
+  katenc keygen [flags]
+
+  -o FILE       Write the key to FILE, mode 0600 (default: stdout)
+  -f            Overwrite an existing key file
+  -pq           Post-quantum key (ML-KEM-768 + X25519 hybrid)
+
+  The public key is printed to stderr.
+
+SHRED
+  katenc shred [flags] <file|dir>...
+
+  -passes N     Random overwrite passes (default 1)
+  -y            Don't ask for confirmation (required with no terminal)
+
+  Secure deletion is best effort: SSDs, copy-on-write filesystems,
+  snapshots and backups can keep copies. With encrypt -shred, the source
+  is deleted only after the output is written (and, for passphrase files,
+  test-decrypted).
+
+ENVIRONMENT
+  KATENC_PASSPHRASE   Passphrase to use instead of prompting. Prefer keys
+                      where you can: environment variables can leak.
+
+EXAMPLES
+  Passphrase:
+    katenc encrypt ~/Documents/taxes
+    katenc decrypt taxes.tar.zst.age
+
+  age key:
+    katenc keygen -o key.txt
+    katenc encrypt photos/ -r age1...
+    katenc decrypt photos.tar.zst.age -i key.txt
+
+  SSH key:
+    katenc encrypt project/ -R ~/.ssh/id_ed25519.pub
+    katenc decrypt project.tar.zst.age -i ~/.ssh/id_ed25519
+
+  Max compression, custom name, extract elsewhere:
+    katenc encrypt db.sql -o backups/db.age -l best
+    katenc decrypt backups/db.age -i key.txt -o /tmp/restore
+
+  Encrypt, then shred the original:
+    katenc encrypt taxes/ -shred
+
+  Without katenc:
+    age -d -i key.txt backup.tar.zst.age | zstd -d | tar -x
+
+More: https://github.com/devinthemtn/katenc
+`
+}
 
 type multiFlag []string
 
@@ -75,7 +179,7 @@ func main() {
 		fmt.Println("katenc", version())
 		return
 	case "-h", "--help", "help":
-		fmt.Print(usage)
+		fmt.Print(fullHelp())
 		return
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n\n%s", os.Args[1], usage)
