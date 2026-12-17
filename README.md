@@ -1,15 +1,44 @@
 # katenc
 
-Compress and encrypt a file or directory into a single file, and get it back.
+[![CI](https://github.com/devinthemtn/katenc/actions/workflows/ci.yml/badge.svg)](https://github.com/devinthemtn/katenc/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/devinthemtn/katenc)](https://github.com/devinthemtn/katenc/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**One command to turn any file or folder into a single compressed, encrypted file, and to get it back.**
+
+```sh
+katenc encrypt ~/Documents/taxes -R ~/.ssh/id_ed25519.pub   # → taxes.tar.zst.age
+katenc decrypt taxes.tar.zst.age -i ~/.ssh/id_ed25519      # → ./taxes/
+```
 
 ```
 file/dir → tar → zstd → age → name.tar.zst.age
 ```
 
+## Why I made this
+
+I wanted to put files anywhere (cloud storage, a USB stick, an email attachment) without having to trust that place, and still be able to open them years from now, even if katenc no longer exists.
+
+The pieces already existed: `tar` for folders, `zstd` for compression, and [age](https://age-encryption.org) for modern, well-reviewed encryption. But stringing them together by hand is easy to get subtly wrong. A failed run leaves a half-written file behind, a typo overwrites an existing backup, and extracting an archive someone sent you can write outside the target folder or loosen permissions. The tools I tried each covered only part of what I wanted: some were password-only, some needed their own format to restore, some read everything into memory, and none accepted the SSH keys I (and everyone on GitHub) already have.
+
+**The gap katenc fills:** a single, safe, streaming command for "encrypt this folder into one file" that
+
+- **produces a completely standard file:** plain tar + zstd + age. If katenc disappears, `age -d | zstd -d | tar x` still opens it. No lock-in.
+- **uses the keys you already have:** age keys, **SSH keys** (including anyone's `github.com/<user>.keys`), **post-quantum** age keys, or a passphrase, with as many recipients as you like.
+- **is safe by default:** atomic writes, no overwriting without `-f`, and extraction hardened against malicious archives.
+- **handles any size:** everything streams, so a 100 GB folder needs no more memory than a 1 KB file, and no unencrypted temp files ever touch the disk.
+- **can securely delete the original** after encrypting, and only after checking the encrypted copy (`-shred`).
+- **adds no cryptography of its own.** All encryption is done by age, a small, audited, standardized format.
+
+See [how it compares](#how-it-compares) to similar tools.
+
+## Features
+
 - **Encryption: [age](https://age-encryption.org).** Modern, widely reviewed, standardized crypto (X25519 / ChaCha20-Poly1305); see [why age](#why-age-for-encryption). Encrypt to age keys, SSH keys or a passphrase.
 - **Compression: [zstd](https://facebook.github.io/zstd/).** Fast, with a strong ratio, and multithreaded.
 - **Streams everything.** No unencrypted temp files touch the disk.
 - **Standard format.** Output can be opened with the regular `age`, `zstd` and `tar` tools; katenc isn't required.
+- **One static binary** for Linux, macOS, Windows and FreeBSD. No dependencies, no cgo.
 
 ## Install
 
@@ -211,19 +240,9 @@ Each regular file is overwritten with random data (`-passes` times), flushed to 
 
 > **⚠️ Overwriting is best-effort on modern storage.** It reliably destroys data only where the filesystem rewrites the same disk blocks, typically ext4 or XFS on a spinning hard drive. Old copies can survive on **SSDs and flash** (wear levelling remaps writes), **copy-on-write filesystems** (btrfs, ZFS, APFS), **snapshots and backups** (Time Machine, btrfs and LVM snapshots, cloud sync), **swap**, and **virtual disks** (VMs, WSL). This is true of every overwrite tool, including GNU `shred` and `srm`. The robust protection is **full-disk encryption** (LUKS, FileVault, BitLocker), ideally with data that was never stored unencrypted. One pass is enough on modern hard drives; more passes don't help on SSDs.
 
-## Why katenc?
+## Design and comparisons
 
-### Why I built this
-
-I wanted one command that turns a file or folder into a single encrypted file I can safely put anywhere: cloud storage, a USB stick, an email attachment. I also wanted to be able to open that file years from now, even if katenc no longer exists.
-
-You can already do this with a shell pipeline:
-
-```sh
-tar -c mydir | zstd | age -r age1... > mydir.tar.zst.age
-```
-
-But that pipeline is easy to get subtly wrong. A half-written output can be left behind when something fails, and existing files can be overwritten by accident. Extracting an archive you didn't create can also be dangerous: a malicious tar can write outside the target folder or loosen permissions. I wanted one tool that gets these details right, accepts the keys I already have (SSH keys, including anyone's GitHub keys), and still produces a completely standard file.
+The motivation is [above](#why-i-made-this). This section goes deeper into the design choices and how katenc compares to other tools.
 
 ### Design goals
 
@@ -330,3 +349,7 @@ go test -race ./...
 CI runs formatting, vet and race-enabled tests on Linux and macOS against both the minimum and the latest Go, plus a cross-build of every release target and `govulncheck`.
 
 Releases: push a tag such as `v1.0.0`. The release workflow builds static binaries for Linux, macOS, Windows and FreeBSD with the latest Go, then publishes them with `SHA256SUMS`.
+
+## License
+
+[MIT](LICENSE) © 2026 Thomas Koefod
