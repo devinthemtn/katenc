@@ -17,14 +17,14 @@ file/dir → tar → zstd → age → name.tar.zst.age
 
 ## Why I made this
 
-I wanted to put files anywhere (cloud storage, a USB stick, an email attachment) without having to trust that place, and still be able to open them years from now, even if katenc no longer exists.
+I wanted to put files anywhere (cloud storage, a USB stick, an email attachment, etc.) without having to trust the place I put it. I want to be being able to open them years from now, even if katenc no longer exists.
 
 The pieces already existed: `tar` for folders, `zstd` for compression, and [age](https://age-encryption.org) for modern, well-reviewed encryption. But stringing them together by hand is easy to get subtly wrong. A failed run leaves a half-written file behind, a typo overwrites an existing backup, and extracting an archive someone sent you can write outside the target folder or loosen permissions. The tools I tried each covered only part of what I wanted: some were password-only, some needed their own format to restore, some read everything into memory, and none accepted the SSH keys I (and everyone on GitHub) already have.
 
-**The gap katenc fills:** a single, safe, streaming command for "encrypt this folder into one file" that
+### **The gap katenc fills:** a single, safe, streaming command for "encrypt this folder into one file" 
 
 - **produces a completely standard file:** plain tar + zstd + age. If katenc disappears, `age -d | zstd -d | tar x` still opens it. No lock-in.
-- **uses the keys you already have:** age keys, **SSH keys** (including anyone's `github.com/<user>.keys`), **post-quantum** age keys, or a passphrase, with as many recipients as you like.
+- **uses the keys you already have:** age keys, SSH keys (including anyone's `github.com/<user>.keys`), post-quantum age keys, or a passphrase, with as many recipients as you like.
 - **is safe by default:** atomic writes, no overwriting without `-f`, and extraction hardened against malicious archives.
 - **handles any size:** everything streams, so a 100 GB folder needs no more memory than a 1 KB file, and no unencrypted temp files ever touch the disk.
 - **can securely delete the original** after encrypting, and only after checking the encrypted copy (`-shred`).
