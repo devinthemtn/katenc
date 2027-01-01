@@ -3,6 +3,8 @@ package main
 import (
 	"archive/tar"
 	"bufio"
+	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -134,54 +136,48 @@ func renameNoReplace(tmp, out string) error {
 
 // Decrypt streams in through age -> zstd -> tar, extracting into dest.
 func Decrypt(in, dest string, identities []age.Identity, force bool) error {
-	f, err := os.Open(in)
+	r, done, err := openArchive(in, identities)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer done()
 
-	ar, err := age.Decrypt(bufio.NewReaderSize(f, 1<<20), identities...)
-	if err != nil {
-		return fmt.Errorf("decrypt: %w", err)
-	}
-	zr, err := zstd.NewReader(ar, zstd.WithDecoderMaxWindow(maxDecoderWindow))
-	if err != nil {
-		return err
-	}
-	defer zr.Close()
-
-	if err := extractTar(zr, dest, force); err != nil {
+	if err := extractTar(r, dest, force); err != nil {
 		return fmt.Errorf("%w\n(extraction stopped; files already written to %s may be incomplete)", err, dest)
 	}
 	// Read to the end so age verifies the final chunk: truncation or
 	// tampering after the tar end marker is still caught.
-	if _, err := io.Copy(io.Discard, zr); err != nil {
+	if _, err := io.Copy(io.Discard, r); err != nil {
 		return fmt.Errorf("integrity check failed after extraction: %w", err)
 	}
 	return nil
 }
 
-// verifyArchive decrypts and decompresses the whole file at path without
-// extracting anything, and checks it holds exactly the archived entries
-// with the right sizes.
-func verifyArchive(path string, ids []age.Identity, archived []entry) error {
+// openArchive opens the file at path and returns its decrypted, decompressed
+// tar stream. Call done when finished.
+func openArchive(path string, ids []age.Identity) (r io.Reader, done func(), err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	defer f.Close()
 	ar, err := age.Decrypt(bufio.NewReaderSize(f, 1<<20), ids...)
 	if err != nil {
-		return err
+		f.Close()
+		return nil, nil, fmt.Errorf("decrypt: %w", err)
 	}
 	zr, err := zstd.NewReader(ar, zstd.WithDecoderMaxWindow(maxDecoderWindow))
 	if err != nil {
-		return err
+		f.Close()
+		return nil, nil, err
 	}
-	defer zr.Close()
-	tr := tar.NewReader(zr)
-	n := 0
-	for ; ; n++ {
+	return zr, func() { zr.Close(); f.Close() }, nil
+}
+
+// walkTar calls fn for every entry in r, then reads r to the end so age
+// authenticates the final chunk. fn needn't read the body.
+func walkTar(r io.Reader, fn func(hdr *tar.Header, body io.Reader) error) error {
+	tr := tar.NewReader(r)
+	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
 			break
@@ -189,21 +185,55 @@ func verifyArchive(path string, ids []age.Identity, archived []entry) error {
 		if err != nil {
 			return err
 		}
+		if err := fn(hdr, tr); err != nil {
+			return err
+		}
+	}
+	_, err := io.Copy(io.Discard, r)
+	return err
+}
+
+// verifyArchive decrypts and decompresses the whole file at path without
+// extracting anything, and checks it holds exactly the archived entries:
+// same names, types, link targets, sizes and contents.
+func verifyArchive(path string, ids []age.Identity, archived []entry) error {
+	r, done, err := openArchive(path, ids)
+	if err != nil {
+		return err
+	}
+	defer done()
+	n := 0
+	err = walkTar(r, func(hdr *tar.Header, body io.Reader) error {
 		if n >= len(archived) {
 			return errors.New("archive has more entries than were written")
 		}
-		if want := archived[n].info; want.Mode().IsRegular() && hdr.Size != want.Size() {
-			return fmt.Errorf("size mismatch for %s", hdr.Name)
+		want := archived[n]
+		n++
+		if hdr.Name != want.name || hdr.Typeflag != want.typeflag || hdr.Linkname != want.link {
+			return fmt.Errorf("entry %q doesn't match %q", hdr.Name, want.name)
 		}
-		if _, err := io.Copy(io.Discard, tr); err != nil {
+		if hdr.Typeflag != tar.TypeReg {
+			return nil
+		}
+		if hdr.Size != want.info.Size() {
+			return fmt.Errorf("size mismatch for %q", hdr.Name)
+		}
+		h := sha256.New()
+		if _, err := io.Copy(h, body); err != nil {
 			return err
 		}
+		if !bytes.Equal(h.Sum(nil), want.sum[:]) {
+			return fmt.Errorf("content mismatch for %q", hdr.Name)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	if n != len(archived) {
 		return fmt.Errorf("archive has %d entries, expected %d", n, len(archived))
 	}
-	_, err = io.Copy(io.Discard, zr) // let age authenticate the final chunk
-	return err
+	return nil
 }
 
 // Interrupt handling: main's signal handler removes this path and restores

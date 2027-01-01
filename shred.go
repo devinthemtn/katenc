@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -26,6 +27,12 @@ import (
 type entry struct {
 	path string
 	info os.FileInfo
+
+	// What writeTar stored for it, for verifyArchive. Unset by plain shred.
+	name     string
+	typeflag byte
+	link     string            // symlink target
+	sum      [sha256.Size]byte // contents of a regular file
 }
 
 type shredOptions struct {
@@ -65,7 +72,7 @@ func collectForShred(root string) ([]entry, error) {
 				return filepath.SkipDir
 			}
 		}
-		out = append(out, entry{path, info})
+		out = append(out, entry{path: path, info: info})
 		return nil
 	})
 	return out, err
@@ -106,7 +113,12 @@ func shredEntries(entries []entry, opt shredOptions) (*shredResult, error) {
 				res.keep(e.path, "modified since it was archived")
 				continue
 			}
-			if n, ok := linkCount(cur); ok && n > 1 {
+			n, ok := linkCount(e.path, cur)
+			if !ok {
+				res.keep(e.path, "can't tell whether it has other hard links")
+				continue
+			}
+			if n > 1 {
 				// Overwriting would also destroy the other hard links' data.
 				if err := os.Remove(e.path); err != nil {
 					return res, err
@@ -208,8 +220,8 @@ func shredFile(path string, want os.FileInfo, passes int) error {
 	return os.Remove(target)
 }
 
-// refuseDangerousTarget blocks shredding the filesystem root or the home
-// directory wholesale.
+// refuseDangerousTarget blocks shredding the filesystem root, the home
+// directory, or any directory containing it.
 func refuseDangerousTarget(path string) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -221,9 +233,28 @@ func refuseDangerousTarget(path string) error {
 	if abs == filepath.VolumeName(abs)+string(filepath.Separator) {
 		return fmt.Errorf("refusing to shred the filesystem root %s", abs)
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		if h, err := filepath.EvalSymlinks(home); err == nil && h == abs {
-			return fmt.Errorf("refusing to shred your home directory %s", abs)
+	target, err := os.Stat(abs)
+	if err != nil {
+		return nil // nothing there to protect; the caller reports it
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	homes := []string{home}
+	if h, err := filepath.EvalSymlinks(home); err == nil && h != home {
+		homes = append(homes, h)
+	}
+	// Walk up from home comparing file identity rather than names, so
+	// case-insensitive filesystems can't defeat it.
+	for _, h := range homes {
+		for p := filepath.Clean(h); ; p = filepath.Dir(p) {
+			if fi, err := os.Stat(p); err == nil && os.SameFile(fi, target) {
+				return fmt.Errorf("refusing to shred %s: it is or contains your home directory", abs)
+			}
+			if p == filepath.Dir(p) {
+				break
+			}
 		}
 	}
 	return nil
@@ -242,13 +273,13 @@ func summarizeEntries(entries []entry) (files int, bytes int64) {
 // confirm asks a yes/no question on the terminal. With no terminal it
 // returns an error, so scripts must pass -y explicitly.
 func confirm(question string) (bool, error) {
-	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	in, out, done, err := openTerminal()
 	if err != nil {
 		return false, errors.New("no terminal to confirm deletion; pass -y to delete without asking")
 	}
-	defer tty.Close()
-	fmt.Fprintf(tty, "%s [y/N] ", question)
-	line, err := bufio.NewReader(tty).ReadString('\n')
+	defer done()
+	fmt.Fprintf(out, "%s [y/N] ", question)
+	line, err := bufio.NewReader(in).ReadString('\n')
 	if err != nil && line == "" {
 		return false, err
 	}

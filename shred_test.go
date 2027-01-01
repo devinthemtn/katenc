@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/tar"
 	"os"
 	"path/filepath"
 	"strings"
@@ -146,5 +147,57 @@ func TestShredWithoutTTYNeedsYes(t *testing.T) {
 	}
 	if _, err := os.Lstat(dir); err != nil {
 		t.Fatal("deleted without confirmation")
+	}
+}
+
+func TestVerifyArchiveComparesNamesLinksAndContents(t *testing.T) {
+	id, _ := age.GenerateX25519Identity()
+	out := filepath.Join(t.TempDir(), "x.age")
+	archived, err := encrypt(makeTree(t), out, []age.Recipient{id.Recipient()}, zstd.SpeedFastest, false)
+	must(t, err)
+	ids := []age.Identity{id}
+	must(t, verifyArchive(out, ids, archived))
+
+	for what, change := range map[string]func(*entry) bool{
+		"name": func(e *entry) bool { e.name += "x"; return true },
+		"link": func(e *entry) bool { e.link += "x"; return e.typeflag == tar.TypeSymlink },
+		// Same size, different contents.
+		"content": func(e *entry) bool { e.sum[0] ^= 1; return e.typeflag == tar.TypeReg },
+	} {
+		tried := false
+		for i := range archived {
+			mod := append([]entry(nil), archived...)
+			if !change(&mod[i]) {
+				continue
+			}
+			tried = true
+			if err := verifyArchive(out, ids, mod); err == nil {
+				t.Errorf("changed %s of %s not detected", what, archived[i].name)
+			}
+		}
+		if !tried {
+			t.Errorf("%s: nothing to change", what)
+		}
+	}
+}
+
+func TestRefuseParentsOfHome(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "users", "me")
+	inside := filepath.Join(home, "docs")
+	sibling := filepath.Join(root, "users", "me2")
+	must(t, os.MkdirAll(inside, 0o755))
+	must(t, os.Mkdir(sibling, 0o755))
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for _, p := range []string{home, filepath.Dir(home), root} {
+		if err := refuseDangerousTarget(p); err == nil {
+			t.Errorf("%s: expected refusal", p)
+		}
+	}
+	for _, p := range []string{inside, sibling} {
+		if err := refuseDangerousTarget(p); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
 	}
 }
