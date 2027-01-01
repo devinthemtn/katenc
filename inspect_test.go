@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,7 +30,7 @@ func checkInspect(t *testing.T, out string, ids []age.Identity) {
 	t.Helper()
 	var buf bytes.Buffer
 	must(t, listArchive(&buf, out, ids))
-	for _, want := range []string{"data/hello.txt\n", "data/empty/\n", "data/sub/link -> "} {
+	for _, want := range []string{"data/hello.txt\n", "data/empty/\n", "data/sub/link -> ../hello.txt\n"} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("listing lacks %q:\n%s", want, buf.String())
 		}
@@ -162,4 +163,36 @@ func TestEncryptShredWithIdentity(t *testing.T) {
 		t.Error("source not deleted")
 	}
 	must(t, cmdVerify([]string{"-i", key, out}))
+}
+
+func TestEscapeControl(t *testing.T) {
+	for in, want := range map[string]string{
+		"C:\\dir\\é \"q\"": "C:\\dir\\é \"q\"",
+		"a\x1b[2J\nb\a":    `a\x1b[2J\nb\a`,
+		"bad\xff\u202e":    `bad\xff\u202e`,
+	} {
+		if got := escapeControl(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Warnings about a malicious archive must not reach the terminal raw.
+func TestExtractWarningsEscapeNames(t *testing.T) {
+	r, w, err := os.Pipe()
+	must(t, err)
+	old := os.Stderr
+	os.Stderr = w
+	err = extractTar(tarOf(t,
+		&tar.Header{Name: "l\x1b[2J", Typeflag: tar.TypeSymlink, Linkname: "../../\x1b]0;x\a"},
+		&tar.Header{Name: "p\x1b[2J", Typeflag: tar.TypeFifo},
+	), t.TempDir(), false)
+	os.Stderr = old
+	w.Close()
+	must(t, err)
+	got, err := io.ReadAll(r)
+	must(t, err)
+	if bytes.ContainsAny(got, "\x1b\a") || bytes.Count(got, []byte("\n")) != 2 {
+		t.Errorf("bad warnings: %q", got)
+	}
 }

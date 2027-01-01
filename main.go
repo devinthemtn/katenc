@@ -210,7 +210,7 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "katenc:", err)
+		fmt.Fprintln(os.Stderr, "katenc:", escapeControl(err.Error()))
 		os.Exit(1)
 	}
 }
