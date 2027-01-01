@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 
+	"filippo.io/age"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -19,8 +20,10 @@ const usage = `katenc - compress (zstd) and encrypt (age) files and directories
 
 Usage:
   katenc encrypt [-r KEY]... [-R recipients.txt]... [-o out] [-l level] [-f]
-                 [-shred [-passes N] [-y]] <file|dir>
+                 [-shred [-i key.txt]... [-passes N] [-y]] <file|dir>
   katenc decrypt [-i key.txt]... [-o outdir] [-f] <file.tar.zst.age>
+  katenc list    [-i key.txt]... <file.tar.zst.age>
+  katenc verify  [-i key.txt]... <file.tar.zst.age>
   katenc keygen  [-o key.txt] [-f] [-pq]
   katenc shred   [-passes N] [-y] <file|dir>...
   katenc version
@@ -36,8 +39,8 @@ file was passphrase-encrypted. Set KATENC_PASSPHRASE to skip the prompt.
 
 Levels: fastest, default, better (default), best
 
--shred deletes the source only after the output is written (and, for
-passphrase files, test-decrypted). Secure deletion is best effort: SSDs,
+-shred deletes the source only after the output is written (and, with a
+passphrase or -i, test-decrypted). Secure deletion is best effort: SSDs,
 copy-on-write filesystems, snapshots and backups can keep copies.
 
 Run 'katenc -h' for full help.
@@ -62,6 +65,8 @@ USAGE
 COMMANDS
   encrypt, enc, e   Archive, compress and encrypt a file or directory
   decrypt, dec, d   Decrypt and extract an archive
+  list, ls          List an archive's contents without extracting
+  verify            Check that an archive is intact and your key opens it
   keygen            Generate an age key pair
   shred             Securely delete files or directories
   version           Print the version
@@ -78,6 +83,8 @@ ENCRYPT
   -l LEVEL      zstd level: fastest, default, better (default), best
   -f            Overwrite the output file if it exists
   -shred        After encrypting, securely delete the source
+  -i FILE       With -shred and -r/-R: identity to test-decrypt the output
+                with before deleting anything. Repeatable.
   -passes N     With -shred: random overwrite passes (default 1)
   -y            With -shred: don't ask for confirmation
 
@@ -92,6 +99,15 @@ DECRYPT
   -f            Overwrite existing files when extracting
 
   With no -i, a passphrase is prompted for if the file needs one.
+
+LIST, VERIFY
+  katenc list   [-i FILE]... <file.tar.zst.age>
+  katenc verify [-i FILE]... <file.tar.zst.age>
+
+  -i FILE       Identity, as for decrypt. Repeatable.
+
+  Both read the whole file and write nothing to disk. verify shows that the
+  file is undamaged and that you can open it, not who made it.
 
 KEYGEN
   katenc keygen [flags]
@@ -110,8 +126,8 @@ SHRED
 
   Secure deletion is best effort: SSDs, copy-on-write filesystems,
   snapshots and backups can keep copies. With encrypt -shred, the source
-  is deleted only after the output is written (and, for passphrase files,
-  test-decrypted).
+  is deleted only after the output is written (and, with a passphrase or
+  -i, test-decrypted).
 
 ENVIRONMENT
   KATENC_PASSPHRASE   Passphrase to use instead of prompting. Prefer keys
@@ -137,6 +153,10 @@ EXAMPLES
 
   Encrypt, then shred the original:
     katenc encrypt taxes/ -shred
+    katenc encrypt taxes/ -r age1... -shred -i key.txt
+
+  Check a backup:
+    katenc verify photos.tar.zst.age -i key.txt
 
   Without katenc:
     age -d -i key.txt backup.tar.zst.age | zstd -d | tar -x
@@ -171,6 +191,10 @@ func main() {
 		err = cmdEncrypt(os.Args[2:])
 	case "decrypt", "dec", "d":
 		err = cmdDecrypt(os.Args[2:])
+	case "list", "ls":
+		err = cmdList(os.Args[2:])
+	case "verify":
+		err = cmdVerify(os.Args[2:])
 	case "keygen":
 		err = cmdKeygen(os.Args[2:])
 	case "shred":
@@ -213,9 +237,10 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 
 func cmdEncrypt(args []string) error {
 	fs := flag.NewFlagSet("encrypt", flag.ExitOnError)
-	var recips, recipFiles multiFlag
+	var recips, recipFiles, idFiles multiFlag
 	fs.Var(&recips, "r", "recipient public key (age1..., age1pq1... or ssh-ed25519/ssh-rsa ...), repeatable")
 	fs.Var(&recipFiles, "R", "file of recipient public keys (age or SSH, e.g. ~/.ssh/id_ed25519.pub), repeatable")
+	fs.Var(&idFiles, "i", "with -shred: identity file to test-decrypt the output with before deleting, repeatable")
 	out := fs.String("o", "", "output file (default <name>.tar.zst.age)")
 	lvl := fs.String("l", "better", "compression level: fastest|default|better|best")
 	force := fs.Bool("f", false, "overwrite existing output")
@@ -231,6 +256,14 @@ func cmdEncrypt(args []string) error {
 	}
 	if *passes < 1 {
 		return fmt.Errorf("-passes must be at least 1")
+	}
+	if len(idFiles) > 0 {
+		if !*shred {
+			return fmt.Errorf("encrypt uses -i only with -shred, to check the output before deleting (recipients go in -r or -R)")
+		}
+		if len(recips)+len(recipFiles) == 0 {
+			return fmt.Errorf("-i needs -r or -R; passphrase files are always checked before shredding")
+		}
 	}
 	src := pos[0]
 	if _, err := os.Stat(src); err != nil {
@@ -264,6 +297,11 @@ func cmdEncrypt(args []string) error {
 	if err != nil {
 		return err
 	}
+	if len(idFiles) > 0 {
+		if verifyIDs, err = buildIdentities(idFiles); err != nil {
+			return err
+		}
+	}
 	archived, err := encrypt(src, *out, recipients, level, *force)
 	if err != nil {
 		return err
@@ -280,7 +318,7 @@ func cmdEncrypt(args []string) error {
 		}
 		fmt.Fprintln(os.Stderr, "verified: output decrypts and matches the source")
 	} else {
-		fmt.Fprintln(os.Stderr, "note: encrypted to public keys, so katenc can't test-decrypt it; "+
+		fmt.Fprintln(os.Stderr, "note: encrypted to public keys, so katenc can't test-decrypt it without -i; "+
 			"make sure you (or the recipient) hold a matching private key before deleting")
 	}
 	files, bytes := summarizeEntries(archived)
@@ -368,6 +406,43 @@ func cmdDecrypt(args []string) error {
 	}
 	fmt.Fprintf(os.Stderr, "extracted into %s\n", *out)
 	return nil
+}
+
+func cmdList(args []string) error {
+	path, ids, err := parseInspect("list", args)
+	if err != nil {
+		return err
+	}
+	return listArchive(os.Stdout, path, ids)
+}
+
+func cmdVerify(args []string) error {
+	path, ids, err := parseInspect("verify", args)
+	if err != nil {
+		return err
+	}
+	files, bytes, err := checkArchive(path, ids)
+	if err != nil {
+		return fmt.Errorf("verification of %s failed: %w", path, err)
+	}
+	fmt.Fprintf(os.Stderr, "%s is intact: %d file(s), %s\n", path, files, humanBytes(bytes))
+	return nil
+}
+
+// parseInspect parses the arguments list and verify share.
+func parseInspect(cmd string, args []string) (string, []age.Identity, error) {
+	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
+	var idFiles multiFlag
+	fs.Var(&idFiles, "i", "identity file: age key or SSH private key, repeatable")
+	pos, err := parseInterspersed(fs, args)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(pos) != 1 {
+		return "", nil, fmt.Errorf("%s needs exactly one input file", cmd)
+	}
+	ids, err := buildIdentities(idFiles)
+	return pos[0], ids, err
 }
 
 func cmdKeygen(args []string) error {
