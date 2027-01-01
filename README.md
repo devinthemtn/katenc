@@ -232,10 +232,10 @@ Each regular file is overwritten with random data (`-passes` times), flushed to 
 
 **Safeguards:**
 
-- **Verify first.** With a passphrase, katenc test-decrypts the whole output and checks it against what was archived before deleting anything. With public keys it can't, since it doesn't have the private key, and it reminds you to make sure someone does. **If you encrypt to someone else's key and shred, only they can recover the data.**
+- **Verify first.** With a passphrase, katenc test-decrypts the whole output and checks it against what was archived (names, link targets and a SHA-256 of every file's contents) before deleting anything. With public keys it can't, since it doesn't have the private key, and it reminds you to make sure someone does. **If you encrypt to someone else's key and shred, only they can recover the data.**
 - **Only what was archived.** Files added during encryption are never touched. Files that changed afterwards are kept, with a warning.
 - **Confirmation.** You're asked before anything is destroyed. Without a terminal, `-y` is required.
-- **No collateral damage.** Symlinks are never followed. A file with other hard links is unlinked but not overwritten, since overwriting would destroy the other copies' data. `shred` doesn't cross into other mounted filesystems, and it refuses `/` and your home directory.
+- **No collateral damage.** Symlinks are never followed. A file with other hard links is unlinked but not overwritten, since overwriting would destroy the other copies' data. `shred` doesn't cross into other mounted filesystems, and it refuses `/`, your home directory and any directory containing it.
 - If encryption fails, nothing is deleted.
 
 > **⚠️ Overwriting is best-effort on modern storage.** It reliably destroys data only where the filesystem rewrites the same disk blocks, typically ext4 or XFS on a spinning hard drive. Old copies can survive on **SSDs and flash** (wear levelling remaps writes), **copy-on-write filesystems** (btrfs, ZFS, APFS), **snapshots and backups** (Time Machine, btrfs and LVM snapshots, cloud sync), **swap**, and **virtual disks** (VMs, WSL). This is true of every overwrite tool, including GNU `shred` and `srm`. The robust protection is **full-disk encryption** (LUKS, FileVault, BitLocker), ideally with data that was never stored unencrypted. One pass is enough on modern hard drives; more passes don't help on SSDs.
@@ -346,7 +346,7 @@ go vet ./...
 go test -race ./...
 ```
 
-CI runs formatting, vet and race-enabled tests on Linux and macOS against both the minimum and the latest Go, plus a cross-build of every release target and `govulncheck`.
+CI runs formatting, vet and race-enabled tests on Linux, macOS and Windows against both the minimum and the latest Go, plus a cross-build of every release target and `govulncheck`.
 
 Releases: push a tag such as `v1.0.0`. The release workflow builds static binaries for Linux, macOS, Windows and FreeBSD with the latest Go, then publishes them with `SHA256SUMS`.
 

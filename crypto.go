@@ -282,14 +282,25 @@ func restoreTerminal() {
 	}
 }
 
-func readPassword(prompt string) (string, error) {
-	in, out := os.Stdin, os.Stderr
+// openTerminal returns files for prompting the user: /dev/tty if there is
+// one, otherwise (e.g. on Windows) stdin and stderr if stdin is a terminal.
+// Call done when finished.
+func openTerminal() (in, out *os.File, done func(), err error) {
 	if tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0); err == nil {
-		defer tty.Close()
-		in, out = tty, tty
-	} else if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return "", fmt.Errorf("no terminal available for passphrase prompt; set %s", passphraseEnv)
+		return tty, tty, func() { tty.Close() }, nil
 	}
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return nil, nil, nil, errors.New("no terminal available")
+	}
+	return os.Stdin, os.Stderr, func() {}, nil
+}
+
+func readPassword(prompt string) (string, error) {
+	in, out, done, err := openTerminal()
+	if err != nil {
+		return "", fmt.Errorf("%w for passphrase prompt; set %s", err, passphraseEnv)
+	}
+	defer done()
 	fd := int(in.Fd())
 	if st, err := term.GetState(fd); err == nil {
 		termState.Lock()

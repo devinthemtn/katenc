@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 
 // A "./" entry must not change the mode of the destination directory.
 func TestExtractDotEntryDoesNotChmodDest(t *testing.T) {
+	skipWithoutUnixModes(t)
 	dest := t.TempDir()
 	must(t, os.Chmod(dest, 0o700))
 	buf := tarOf(t, &tar.Header{Name: "./", Typeflag: tar.TypeDir, Mode: 0o777})
@@ -27,6 +29,7 @@ func TestExtractDotEntryDoesNotChmodDest(t *testing.T) {
 
 // Directories that already existed keep their permissions.
 func TestExtractDoesNotChmodExistingDir(t *testing.T) {
+	skipWithoutUnixModes(t)
 	dest := t.TempDir()
 	must(t, os.Mkdir(filepath.Join(dest, ".ssh"), 0o700))
 	buf := tarOf(t, &tar.Header{Name: ".ssh/", Typeflag: tar.TypeDir, Mode: 0o777})
@@ -39,6 +42,7 @@ func TestExtractDoesNotChmodExistingDir(t *testing.T) {
 
 // Modes from the archive are limited by the umask and lose setuid.
 func TestExtractAppliesUmaskAndDropsSetuid(t *testing.T) {
+	skipWithoutUnixModes(t)
 	dest := t.TempDir()
 	buf := tarOf(t,
 		&tar.Header{Name: "d/", Typeflag: tar.TypeDir, Mode: 0o777},
@@ -164,7 +168,14 @@ func TestKeygenForceDoesNotFollowSymlink(t *testing.T) {
 		t.Fatal("keygen wrote through symlink")
 	}
 	fi, _ := os.Lstat(link)
-	if !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
+	if !fi.Mode().IsRegular() || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) {
 		t.Fatalf("key file mode %v", fi.Mode())
+	}
+}
+
+func skipWithoutUnixModes(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix permission bits")
 	}
 }

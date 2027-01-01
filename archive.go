@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -70,12 +71,14 @@ func writeTar(w io.Writer, src string, skip []os.FileInfo) ([]entry, error) {
 		if err := tw.WriteHeader(hdr); err != nil {
 			return err
 		}
+		e := entry{path: path, info: info, name: hdr.Name, typeflag: hdr.Typeflag, link: hdr.Linkname}
 		if info.Mode().IsRegular() {
 			f, err := os.Open(path)
 			if err != nil {
 				return err
 			}
-			n, err := io.CopyN(tw, f, hdr.Size)
+			h := sha256.New()
+			n, err := io.CopyN(io.MultiWriter(tw, h), f, hdr.Size)
 			f.Close()
 			if err == io.EOF || (err == nil && n != hdr.Size) {
 				return fmt.Errorf("%s: file shrank while being archived", path)
@@ -83,8 +86,9 @@ func writeTar(w io.Writer, src string, skip []os.FileInfo) ([]entry, error) {
 			if err != nil {
 				return fmt.Errorf("%s: %w", path, err)
 			}
+			h.Sum(e.sum[:0])
 		}
-		archived = append(archived, entry{path, info})
+		archived = append(archived, e)
 		return nil
 	})
 	if err != nil {
