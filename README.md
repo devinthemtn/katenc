@@ -92,14 +92,16 @@ If the private key is passphrase-protected, katenc prompts for its passphrase, b
 ## Usage
 
 ```
-katenc encrypt [-r KEY]... [-R FILE]... [-o OUT] [-l LEVEL] [-f] [-shred [-passes N] [-y]] <file|dir>
+katenc encrypt [-r KEY]... [-R FILE]... [-o OUT] [-l LEVEL] [-f] [-shred [-i FILE]... [-passes N] [-y]] <file|dir>
 katenc decrypt [-i FILE]... [-o DIR] [-f] <file.tar.zst.age>
+katenc list    [-i FILE]... <file.tar.zst.age>
+katenc verify  [-i FILE]... <file.tar.zst.age>
 katenc keygen  [-o FILE] [-f] [-pq]
 katenc shred   [-passes N] [-y] <file|dir>...
 katenc version
 ```
 
-Flags can go before or after the path. Short aliases: `enc`/`e` and `dec`/`d`.
+Flags can go before or after the path. Short aliases: `enc`/`e`, `dec`/`d` and `ls`.
 
 ### `encrypt`
 
@@ -111,6 +113,7 @@ Flags can go before or after the path. Short aliases: `enc`/`e` and `dec`/`d`.
 | `-l LEVEL` | zstd level: `fastest`, `default`, `better` (default) or `best`. |
 | `-f` | Overwrite the output file if it exists. |
 | `-shred` | After encrypting, securely delete the source. See [Secure deletion](#secure-deletion). |
+| `-i FILE` | With `-shred` and `-r`/`-R`: identity to test-decrypt the output with before deleting anything. Repeatable. |
 | `-passes N` | With `-shred`: random overwrite passes (default 1). |
 | `-y` | With `-shred`: don't ask for confirmation. |
 
@@ -125,6 +128,17 @@ With no `-r`/`-R`, katenc encrypts with a passphrase instead.
 | `-f` | Overwrite existing files when extracting. |
 
 With no `-i`, katenc prompts for a passphrase if the file was passphrase-encrypted.
+
+### `list` and `verify`
+
+```sh
+katenc list photos.tar.zst.age -i key.txt     # show what's inside
+katenc verify photos.tar.zst.age -i key.txt   # check a backup
+```
+
+Both take `-i FILE` like `decrypt`, or prompt for a passphrase. They read the whole file and write nothing to disk. Non-printing characters in names are escaped.
+
+`verify` exits with an error if the file is damaged, truncated or not openable with your key. It doesn't prove who made the file, or that it matches any particular source.
 
 ### `keygen`
 
@@ -224,7 +238,8 @@ age -d -i key.txt backup.tar.zst.age | zstd -d | tar -x
 
 ```sh
 katenc encrypt taxes/ -shred                 # encrypt, verify, confirm, then shred taxes/
-katenc encrypt taxes/ -R ~/.ssh/id_ed25519.pub -shred -y   # no prompt (scripts)
+katenc encrypt taxes/ -R ~/.ssh/id_ed25519.pub -shred -i ~/.ssh/id_ed25519   # same, with a key
+katenc encrypt taxes/ -R ~/.ssh/id_ed25519.pub -shred -y   # no check, no prompt (scripts)
 katenc shred old-notes.txt drafts/           # shred only, no encryption
 ```
 
@@ -232,7 +247,7 @@ Each regular file is overwritten with random data (`-passes` times), flushed to 
 
 **Safeguards:**
 
-- **Verify first.** With a passphrase, katenc test-decrypts the whole output and checks it against what was archived (names, link targets and a SHA-256 of every file's contents) before deleting anything. With public keys it can't, since it doesn't have the private key, and it reminds you to make sure someone does. **If you encrypt to someone else's key and shred, only they can recover the data.**
+- **Verify first.** With a passphrase, katenc test-decrypts the whole output and checks it against what was archived before deleting anything. The check covers names, link targets and a SHA-256 of every file's contents. With public keys, pass the matching private key with `-i` to get the same check; without it katenc can't test-decrypt, and it reminds you to make sure someone holds the key. **If you encrypt to someone else's key and shred, only they can recover the data.**
 - **Only what was archived.** Files added during encryption are never touched. Files that changed afterwards are kept, with a warning.
 - **Confirmation.** You're asked before anything is destroyed. Without a terminal, `-y` is required.
 - **No collateral damage.** Symlinks are never followed. A file with other hard links is unlinked but not overwritten, since overwriting would destroy the other copies' data. `shred` doesn't cross into other mounted filesystems, and it refuses `/`, your home directory and any directory containing it.
