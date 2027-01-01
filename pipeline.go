@@ -143,7 +143,7 @@ func Decrypt(in, dest string, identities []age.Identity, force bool) error {
 	defer done()
 
 	if err := extractTar(r, dest, force); err != nil {
-		return fmt.Errorf("%w\n(extraction stopped; files already written to %s may be incomplete)", err, dest)
+		return fmt.Errorf("%w (extraction stopped; files already written to %s may be incomplete)", err, dest)
 	}
 	// Read to the end so age verifies the final chunk: truncation or
 	// tampering after the tar end marker is still caught.

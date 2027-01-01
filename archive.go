@@ -56,7 +56,7 @@ func writeTar(w io.Writer, src string, skip []os.FileInfo) ([]entry, error) {
 			return nil
 		}
 
-		hdr, err := tar.FileInfoHeader(info, link)
+		hdr, err := tar.FileInfoHeader(info, filepath.ToSlash(link)) // tar uses "/", also on Windows
 		if err != nil {
 			return err
 		}
@@ -361,5 +361,5 @@ func (x *extractor) prepareTarget(target string) error {
 }
 
 func warnf(format string, args ...any) {
-	fmt.Fprintf(os.Stderr, "katenc: warning: "+format+"\n", args...)
+	fmt.Fprintln(os.Stderr, "katenc: warning: "+escapeControl(fmt.Sprintf(format, args...)))
 }
